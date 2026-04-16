@@ -217,7 +217,7 @@ def sidebar_controls():
     # Ticker
     st.sidebar.markdown("**Ticker**")
     ticker_input = st.sidebar.text_input(
-        "", value=st.session_state.ticker,
+        "Ticker symbol", value=st.session_state.ticker,
         placeholder="SPY, QQQ, TSLA…",
         label_visibility="collapsed",
     ).upper().strip()
@@ -234,7 +234,7 @@ def sidebar_controls():
     try:
         avail = get_available_expirations(ticker)
         opts  = ["Nearest Expiration", "All Expirations"] + list(avail)
-        sel   = st.sidebar.selectbox("", opts, index=0, label_visibility="collapsed")
+        sel   = st.sidebar.selectbox("Expiration date", opts, index=0, label_visibility="collapsed")
         if sel == "Nearest Expiration":
             expiration_choice = avail[0] if avail else None
         elif sel == "All Expirations":
@@ -479,7 +479,7 @@ def main():
                         "Put/Call Ratio", "DTE Range", "Gamma Cap Applied",
                         "Data Timestamp"],
             "Value": [
-                len(agg_gex),
+                str(len(agg_gex)),
                 f"{agg_gex['total_call_oi'].sum():,.0f}",
                 f"{agg_gex['total_put_oi'].sum():,.0f}",
                 f"{(agg_gex['total_put_oi'].sum() / max(agg_gex['total_call_oi'].sum(), 1)):.2f}",
