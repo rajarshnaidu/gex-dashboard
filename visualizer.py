@@ -122,6 +122,13 @@ def create_gex_chart(agg_gex: pd.DataFrame, levels: Dict[str, Any],
         vline(mp, C_MAXPAIN, "dashdot", 1.5,
               f"Max Pain ${mp:.0f}", "bottom")
 
+    gvwap = levels.get("gvwap", 0)
+    if gvwap > 0:
+        fig.add_vline(x=gvwap, line=dict(color="#f59e0b", width=1.5, dash="dot"),
+                      annotation_text=f"<b>GVWAP ${gvwap:.2f}</b>",
+                      annotation_position="top left",
+                      annotation_font=dict(color="#f59e0b", size=9))
+
     # Regime badge
     fig.add_annotation(
         text=f"<b>{regime['label']}</b>",
@@ -378,3 +385,115 @@ def create_dealer_positioning_summary(levels: Dict[str, Any]) -> str:
             )
 
     return "<br><br>".join(lines)
+
+
+def create_layered_gex_chart(agg_gex: pd.DataFrame, levels: dict,
+                              ticker: str, layer: str = "Net GEX",
+                              expiration: str = None) -> go.Figure:
+    """
+    7-layer GEX chart — toggle between structural views.
+
+    Layers:
+      Net GEX      default — positive/negative dealer gamma
+      Call GEX     call-side only
+      Put GEX      put-side only (absolute values, shown negative)
+      Net Vanna    vol-driven dealer flow exposure
+      Net Charm    time-driven dealer flow exposure
+      Call OI      raw call open interest by strike
+      Put OI       raw put open interest by strike
+    """
+    spot = levels["spot_price"]
+    df   = _focus_strikes(agg_gex, spot)
+
+    layer_map = {
+        "Net GEX":   ("total_net_gex",   C_POSITIVE, C_NEGATIVE, "Net GEX (B$)"),
+        "Call GEX":  ("total_call_gex",  C_POSITIVE, C_POSITIVE, "Call GEX (B$)"),
+        "Put GEX":   ("total_put_gex",   C_NEGATIVE, C_NEGATIVE, "Put GEX (B$)"),
+        "Net Vanna": ("total_net_vanna", C_VANNA_POS, C_VANNA_NEG, "Net Vanna"),
+        "Net Charm": ("total_net_charm", C_CHARM, C_CHARM, "Net Charm"),
+        "Call OI":   ("total_call_oi",   C_POSITIVE, C_POSITIVE, "Call OI"),
+        "Put OI":    ("total_put_oi",    C_NEGATIVE, C_NEGATIVE, "Put OI"),
+    }
+
+    col_key, pos_col, neg_col, y_label = layer_map.get(layer, layer_map["Net GEX"])
+
+    if col_key not in df.columns:
+        return create_gex_chart(agg_gex, levels, ticker, expiration)
+
+    vals   = df[col_key]
+    colors = [pos_col if v >= 0 else neg_col for v in vals]
+
+    fig = _base_fig(height=560, hovermode="x unified", showlegend=False)
+    fig.add_trace(go.Bar(
+        x=df["strike"], y=vals,
+        marker=dict(color=colors, opacity=0.80, line=dict(width=0)),
+        name=layer,
+        hovertemplate=f"<b>Strike $%{{x:.2f}}</b><br>{layer}: %{{y:.4f}}<extra></extra>",
+    ))
+
+    regime = levels["regime"]
+    fig.add_vline(x=spot, line=dict(color=C_SPOT, width=2.5),
+                  annotation_text=f"<b>${spot:.2f}</b>",
+                  annotation_font=dict(color=C_SPOT, size=10))
+    fig.add_vline(x=levels["gamma_flip"], line=dict(color=C_FLIP, width=1.8, dash="dash"),
+                  annotation_text=f"<b>Flip ${levels['gamma_flip']:.2f}</b>",
+                  annotation_font=dict(color=C_FLIP, size=10))
+
+    gvwap = levels.get("gvwap", 0)
+    if gvwap > 0:
+        fig.add_vline(x=gvwap, line=dict(color="#f59e0b", width=1.5, dash="dot"),
+                      annotation_text=f"<b>GVWAP ${gvwap:.2f}</b>",
+                      annotation_position="top left",
+                      annotation_font=dict(color="#f59e0b", size=9))
+
+    fig.add_annotation(text=f"<b>{regime['label']}</b>",
+                       xref="paper", yref="paper", x=0.99, y=0.99,
+                       showarrow=False, xanchor="right", yanchor="top",
+                       bgcolor=regime["color"], font=dict(color="#000", size=11), borderpad=5)
+
+    exp_label = expiration or "All Expirations"
+    fig.update_layout(
+        title=dict(text=f"<b>{ticker}</b> · {layer} · <span style='color:{TEXT_SEC}'>{exp_label}</span>",
+                   x=0.01, xanchor="left", font=dict(size=14, color=TEXT_PRI)),
+        xaxis_title="Strike ($)", yaxis_title=y_label, bargap=0.15,
+    )
+    return fig
+
+
+def create_sss_gauge(sss: dict) -> go.Figure:
+    """SSS — Structural Stress Score gauge (0-100) with tier bands."""
+    score = sss["score"]
+    color = sss["color"]
+
+    fig = go.Figure(go.Indicator(
+        mode="gauge+number",
+        value=score,
+        number=dict(font=dict(size=32, color=color, family=FONT_FAMILY)),
+        title=dict(text=f"<b>SSS — Structural Stress</b><br>"
+                        f"<span style='font-size:10px;color:{TEXT_SEC}'>{sss['tier']}</span>",
+                   font=dict(size=12, color=TEXT_SEC, family=FONT_FAMILY)),
+        gauge=dict(
+            axis=dict(range=[0, 100], tickwidth=1, tickcolor=TEXT_SEC,
+                      tickvals=[30, 55, 75, 90],
+                      ticktext=["WATCH", "CAUTION", "IMMINENT", "CONFIRM"],
+                      tickfont=dict(size=8, color=TEXT_SEC)),
+            bar=dict(color=color, thickness=0.28),
+            bgcolor=BG_CARD,
+            borderwidth=1, bordercolor=BORDER_COL,
+            steps=[
+                dict(range=[0,  30], color="#051a10"),
+                dict(range=[30, 55], color="#1a1600"),
+                dict(range=[55, 75], color="#1a0f00"),
+                dict(range=[75, 90], color="#1a0808"),
+                dict(range=[90, 100], color="#1a0505"),
+            ],
+            threshold=dict(line=dict(color=color, width=3), thickness=0.75, value=score),
+        ),
+    ))
+    fig.update_layout(
+        paper_bgcolor=BG_PAPER,
+        font=dict(color=TEXT_PRI, family=FONT_FAMILY),
+        height=220, margin=dict(l=20, r=20, t=50, b=10),
+    )
+    return fig
+

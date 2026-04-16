@@ -217,6 +217,143 @@ def score_dealer_assumption(options_df: pd.DataFrame, ticker: str) -> dict:
 # Master Compute Function
 # ──────────────────────────────────────────────────────────────────────────────
 
+
+def find_gvwap(agg_gex: pd.DataFrame) -> float:
+    """
+    GVWAP — Gamma Volume-Weighted Average Price.
+
+    The centre of gravity of the gamma positioning structure.
+    Calculated as the GEX-weighted average of all strikes.
+
+    GVWAP = Σ(strike × |net_gex|) / Σ(|net_gex|)
+
+    This is the structural mean-reversion reference level — where most
+    dealer hedging obligation is concentrated. Price tends to gravitate
+    toward GVWAP in low-volatility, high-GEX environments.
+    """
+    df = agg_gex.copy()
+    df["abs_gex"] = df["total_net_gex"].abs()
+    total_weight = df["abs_gex"].sum()
+    if total_weight == 0:
+        return float(df["strike"].median())
+    return float((df["strike"] * df["abs_gex"]).sum() / total_weight)
+
+
+def compute_sss(options_df: pd.DataFrame, agg_gex: pd.DataFrame,
+                spot_price: float, total_gex: float, regime: dict) -> dict:
+    """
+    SSS — Simplified Structural Stress Score (0–100).
+
+    A 6-feature composite score that rises as conditions historically
+    associated with regime transitions become active. Higher = more stress.
+
+    Features (max contribution):
+      1. Flip Proximity     (0–30) — closer to gamma flip = higher stress
+      2. Wall Thinness      (0–20) — weak call/put walls = fragile structure
+      3. Vanna/Charm Ratio  (0–15) — large imbalance = vol-vs-time tension
+      4. OI Skew Stress     (0–15) — extreme put/call OI ratio
+      5. Regime Tier        (0–10) — deeper negative gamma = more stress
+      6. IV Term Stress     (0–10) — near-term IV spike = event risk
+
+    Returns dict with score (0-100), tier label, color, and per-feature breakdown.
+    """
+    scores = {}
+
+    # ── Feature 1: Flip Proximity (0–30) ───────────────────────────
+    try:
+        flip = find_gamma_flip(agg_gex, spot_price)
+        proximity_pct = abs(spot_price - flip) / spot_price
+        # Max stress when within 0.5% of flip, zero when >5% away
+        f1 = max(0.0, 30.0 * (1.0 - proximity_pct / 0.05))
+        scores["flip_proximity"] = round(min(f1, 30.0), 1)
+    except Exception:
+        scores["flip_proximity"] = 0.0
+
+    # ── Feature 2: Wall Thinness (0–20) ────────────────────────────
+    try:
+        cw = find_call_wall(agg_gex)
+        pw = find_put_wall(agg_gex)
+        abs_total = agg_gex["total_net_gex"].abs().sum()
+        wall_strength = (abs(cw["gex"]) + abs(pw["gex"])) / max(abs_total, 0.001)
+        # Thin walls (wall_strength < 0.1) = max stress; strong walls = zero
+        f2 = max(0.0, 20.0 * (1.0 - wall_strength / 0.1))
+        scores["wall_thinness"] = round(min(f2, 20.0), 1)
+    except Exception:
+        scores["wall_thinness"] = 0.0
+
+    # ── Feature 3: Vanna/Charm Imbalance (0–15) ────────────────────
+    try:
+        total_vanna = agg_gex["total_net_vanna"].abs().sum()
+        total_charm = agg_gex["total_net_charm"].abs().sum()
+        denom = total_vanna + total_charm
+        if denom > 0:
+            imbalance = abs(total_vanna - total_charm) / denom
+            f3 = 15.0 * imbalance
+        else:
+            f3 = 0.0
+        scores["vanna_charm_imbalance"] = round(min(f3, 15.0), 1)
+    except Exception:
+        scores["vanna_charm_imbalance"] = 0.0
+
+    # ── Feature 4: OI Skew Stress (0–15) ───────────────────────────
+    try:
+        total_call_oi = agg_gex["total_call_oi"].sum()
+        total_put_oi  = agg_gex["total_put_oi"].sum()
+        pc_ratio = total_put_oi / max(total_call_oi, 1)
+        # Stress when ratio deviates far from 1.0 (either direction)
+        deviation = abs(pc_ratio - 1.0)
+        f4 = min(15.0, 15.0 * deviation / 1.5)
+        scores["oi_skew"] = round(f4, 1)
+    except Exception:
+        scores["oi_skew"] = 0.0
+
+    # ── Feature 5: Regime Tier Stress (0–10) ───────────────────────
+    tier = regime.get("tier", 3)
+    # Tier 1 (deep positive) = 0 stress, Tier 5 (deep negative) = 10
+    scores["regime_tier"] = round((tier - 1) * 2.5, 1)
+
+    # ── Feature 6: IV Term Structure Stress (0–10) ─────────────────
+    try:
+        near = options_df[options_df["dte"] <= 7]
+        far  = options_df[(options_df["dte"] > 14) & (options_df["dte"] <= 45)]
+        if not near.empty and not far.empty:
+            near_iv = near["call_iv"].replace(0, np.nan).mean()
+            far_iv  = far["call_iv"].replace(0, np.nan).mean()
+            if near_iv > 0 and far_iv > 0:
+                ratio = near_iv / far_iv
+                # Stress when near-term IV is elevated vs longer-term
+                f6 = min(10.0, max(0.0, (ratio - 1.0) * 20.0))
+                scores["iv_term_stress"] = round(f6, 1)
+            else:
+                scores["iv_term_stress"] = 0.0
+        else:
+            scores["iv_term_stress"] = 0.0
+    except Exception:
+        scores["iv_term_stress"] = 0.0
+
+    total_score = round(sum(scores.values()), 1)
+    total_score = min(100.0, total_score)
+
+    if total_score <= 30:
+        tier_label, color, description = "NORMAL",   "#00d4aa", "Structure is stable. No precursor conditions active."
+    elif total_score <= 55:
+        tier_label, color, description = "WATCH",    "#7bed9f", "Some indicators elevated. Structure may be evolving."
+    elif total_score <= 75:
+        tier_label, color, description = "CAUTION",  "#ffd32a", "Multiple indicators firing. Regime may be under stress."
+    elif total_score <= 90:
+        tier_label, color, description = "IMMINENT", "#ff6b81", "Strong precursor activity. Elevated transition probability."
+    else:
+        tier_label, color, description = "CONFIRMED","#ff4757", "Structural picture has changed materially."
+
+    return {
+        "score":       total_score,
+        "tier":        tier_label,
+        "color":       color,
+        "description": description,
+        "features":    scores,
+    }
+
+
 def compute_all_levels(options_df: pd.DataFrame, agg_gex: pd.DataFrame,
                        spot_price: float, ticker: str = "SPY") -> dict:
     """
@@ -235,9 +372,13 @@ def compute_all_levels(options_df: pd.DataFrame, agg_gex: pd.DataFrame,
     total_charm = get_total_charm(agg_gex)
     regime      = get_gamma_regime(total_gex)
 
+    gvwap = find_gvwap(agg_gex)
+    sss   = compute_sss(options_df, agg_gex, spot_price, total_gex, regime)
+
     return {
         "spot_price":         spot_price,
         "gamma_flip":         find_gamma_flip(agg_gex, spot_price),
+        "gvwap":              gvwap,
         "call_wall":          find_call_wall(agg_gex),
         "put_wall":           find_put_wall(agg_gex),
         "max_pain":           find_max_pain(options_df),
@@ -249,4 +390,5 @@ def compute_all_levels(options_df: pd.DataFrame, agg_gex: pd.DataFrame,
         "vanna_walls":        find_vanna_walls(agg_gex),
         "charm_hotspots":     find_charm_hotspots(agg_gex),
         "dealer_reliability": score_dealer_assumption(options_df, ticker),
+        "sss":                sss,
     }

@@ -16,10 +16,12 @@ from levels import compute_all_levels
 from visualizer import (
     create_gex_chart,
     create_vanna_chart,
+    create_layered_gex_chart,
     create_high_gamma_zones_table,
     create_charm_table,
     create_dealer_positioning_summary,
     create_reliability_gauge,
+    create_sss_gauge,
 )
 
 
@@ -401,9 +403,28 @@ def main():
 
     st.markdown("---")
 
-    # ── GEX Chart ────────────────────────────────────────────────
+    # ── GEX Chart (7-layer) ──────────────────────────────────────
     st.markdown("## GEX by Strike")
-    gex_fig = create_gex_chart(agg_gex, levels, ticker, expiration_choice)
+    col_layer, col_gvwap_info = st.columns([2, 3])
+    with col_layer:
+        layer_choice = st.selectbox(
+            "Chart Layer",
+            ["Net GEX", "Call GEX", "Put GEX", "Net Vanna", "Net Charm", "Call OI", "Put OI"],
+            index=0,
+        )
+    with col_gvwap_info:
+        gvwap = levels.get("gvwap", 0)
+        if gvwap > 0:
+            gvwap_dist = ((gvwap - spot) / spot * 100)
+            st.markdown(
+                f"<div style='padding-top:1.8rem;font-family:DM Mono,monospace;font-size:0.85rem'>"
+                f"<span style='color:#f59e0b'>◆ GVWAP</span> "
+                f"<b style='color:#e8eaf6'>${gvwap:.2f}</b> "
+                f"<span style='color:#8892b0'>({gvwap_dist:+.1f}% from spot) — "
+                f"Centre of gravity of gamma structure</span></div>",
+                unsafe_allow_html=True,
+            )
+    gex_fig = create_layered_gex_chart(agg_gex, levels, ticker, layer_choice, expiration_choice)
     st.plotly_chart(gex_fig, use_container_width=True)
 
     st.markdown("---")
@@ -422,9 +443,57 @@ def main():
 
     st.markdown("---")
 
-    # ── Gamma Zones / Charm / Reliability ────────────────────────
-    st.markdown("## Structure & Reliability")
-    col_gz, col_charm, col_gauge = st.columns([2, 2, 1])
+    # ── SSS + Reliability ────────────────────────────────────────
+    st.markdown("## Structural Stress & Reliability")
+    col_sss, col_rely = st.columns([1, 1])
+
+    with col_sss:
+        sss = levels.get("sss", {})
+        if sss:
+            sss_fig = create_sss_gauge(sss)
+            st.plotly_chart(sss_fig, use_container_width=True)
+            st.markdown(
+                f"<p style='color:{sss['color']};font-size:0.82rem;"
+                f"font-family:DM Mono,monospace;text-align:center'>"
+                f"{sss['description']}</p>",
+                unsafe_allow_html=True,
+            )
+            with st.expander("SSS Feature Breakdown"):
+                feat = sss.get("features", {})
+                feature_labels = {
+                    "flip_proximity":        "Flip Proximity",
+                    "wall_thinness":         "Wall Thinness",
+                    "vanna_charm_imbalance": "Vanna/Charm Imbalance",
+                    "oi_skew":               "OI Skew Stress",
+                    "regime_tier":           "Regime Tier",
+                    "iv_term_stress":        "IV Term Stress",
+                }
+                for k, label in feature_labels.items():
+                    v = feat.get(k, 0)
+                    st.markdown(
+                        f"<div style='display:flex;justify-content:space-between;"
+                        f"font-family:DM Mono,monospace;font-size:0.8rem;padding:2px 0'>"
+                        f"<span style='color:#8892b0'>{label}</span>"
+                        f"<span style='color:#e8eaf6'>{v:.1f}</span></div>",
+                        unsafe_allow_html=True,
+                    )
+
+    with col_rely:
+        st.markdown("#### Model Reliability")
+        gauge_fig = create_reliability_gauge(reliability)
+        st.plotly_chart(gauge_fig, use_container_width=True)
+        st.markdown(
+            f"<p style='color:{reliability['color']};font-size:0.78rem;"
+            f"text-align:center;font-family:DM Mono,monospace;font-weight:600'>"
+            f"{reliability['label']}</p>",
+            unsafe_allow_html=True,
+        )
+
+    st.markdown("---")
+
+    # ── Gamma Zones / Charm ───────────────────────────────────────
+    st.markdown("## Gamma Zones & Charm")
+    col_gz, col_charm = st.columns([1, 1])
 
     with col_gz:
         st.markdown("#### Top Gamma Zones")
@@ -440,17 +509,6 @@ def main():
         )
         charm_fig = create_charm_table(levels["charm_hotspots"])
         st.plotly_chart(charm_fig, use_container_width=True)
-
-    with col_gauge:
-        st.markdown("#### Reliability")
-        gauge_fig = create_reliability_gauge(reliability)
-        st.plotly_chart(gauge_fig, use_container_width=True)
-        st.markdown(
-            f"<p style='color:{reliability['color']};font-size:0.78rem;"
-            f"text-align:center;font-family:DM Mono,monospace;font-weight:600'>"
-            f"{reliability['label']}</p>",
-            unsafe_allow_html=True,
-        )
 
     st.markdown("---")
 
