@@ -368,23 +368,36 @@ def main():
     tot_vanna  = levels.get("total_vanna", 0)
 
     with c1:
-        st.metric("Spot Price",  f"${spot:.2f}")
+        st.metric("Spot Price", f"${spot:.2f}")
     with c2:
-        st.metric("Total GEX",   f"${total_gex:.2f}B",
-                  delta=regime["label"].split()[0],
+        gex_sign = "+" if total_gex >= 0 else ""
+        st.metric("Total GEX", f"{gex_sign}{total_gex:.2f}B",
+                  delta="Stabilizing" if total_gex >= 0 else "Destabilizing",
                   delta_color="normal" if total_gex >= 0 else "inverse")
     with c3:
-        st.metric("Gamma Flip",  f"${gamma_flip:.2f}",
-                  delta=_pct_delta(gamma_flip, spot))
+        flip_pct = ((gamma_flip - spot) / spot * 100)
+        st.metric("Gamma Flip", f"${gamma_flip:.2f}",
+                  delta=f"{flip_pct:+.1f}% from spot")
     with c4:
-        cw_str = f"${call_wall['strike']:.2f}" if call_wall["strike"] > 0 else "N/A"
-        st.metric("Call Wall",   cw_str, delta=_pct_delta(call_wall["strike"], spot))
+        if call_wall["strike"] > 0:
+            cw_pct = ((call_wall["strike"] - spot) / spot * 100)
+            st.metric("Call Wall ↑", f"${call_wall['strike']:.2f}",
+                      delta=f"{cw_pct:+.1f}% resistance", delta_color="off")
+        else:
+            st.metric("Call Wall ↑", "N/A")
     with c5:
-        pw_str = f"${put_wall['strike']:.2f}"  if put_wall["strike"] > 0  else "N/A"
-        st.metric("Put Wall",    pw_str, delta=_pct_delta(put_wall["strike"], spot))
+        if put_wall["strike"] > 0:
+            pw_pct = ((put_wall["strike"] - spot) / spot * 100)
+            st.metric("Put Wall ↓", f"${put_wall['strike']:.2f}",
+                      delta=f"{pw_pct:+.1f}% support", delta_color="off")
+        else:
+            st.metric("Put Wall ↓", "N/A")
     with c6:
-        vanna_dir = "↑ IV-drop bid" if tot_vanna > 0 else "↓ IV-spike sell"
-        st.metric("Vanna Bias",  vanna_dir, delta=f"{tot_vanna:.3f}")
+        vanna_label = "Bullish" if tot_vanna > 0 else "Bearish"
+        vanna_delta = "VIX drop → buy" if tot_vanna > 0 else "VIX spike → sell"
+        st.metric("Vanna Bias", vanna_label,
+                  delta=vanna_delta,
+                  delta_color="normal" if tot_vanna > 0 else "inverse")
 
     st.markdown("---")
 
@@ -488,7 +501,7 @@ def main():
                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             ],
         }
-        st.dataframe(pd.DataFrame(data), use_container_width=True, hide_index=True)
+        st.dataframe(pd.DataFrame(data).astype(str), use_container_width=True, hide_index=True)
 
         st.markdown("#### Regime Classification Scale")
         regime_info = pd.DataFrame([

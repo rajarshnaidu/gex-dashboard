@@ -35,3 +35,7 @@ Thumbs.db
 *.parquet
 *.pkl
 *.cache
+
+# Logs
+logs/
+*.log

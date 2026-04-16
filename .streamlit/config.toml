@@ -1,0 +1,23 @@
+[server]
+headless = false
+port = 8501
+enableCORS = false
+
+[logger]
+level = "error"
+messageFormat = "%(asctime)s  %(levelname)s  %(name)s — %(message)s"
+
+[client]
+showErrorDetails = false
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+base = "dark"
+backgroundColor = "#0a0e1a"
+secondaryBackgroundColor = "#0f1422"
+textColor = "#e8eaf6"
+primaryColor = "#00d4aa"
+font = "monospace"
